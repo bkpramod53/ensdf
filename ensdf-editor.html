@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ENSDF editor</title>
+<meta name="claude:search" content="A column-aware editor for ENSDF nuclear data files. Open or paste a file, edit 80-column records with a ruler and labelled field boxes, run format and energy-balance checks, view levels and a level scheme, and save the result.">
+<style>
+:root{--bg:#f7f8fa;--card:#fff;--ink:#17202a;--dim:#66707c;--line:#d7dce2;--acc:#1f5fbf;--bad:#b3261e;--warn:#8a5a00}
+@media (prefers-color-scheme:dark){:root{--bg:#12161b;--card:#1a2027;--ink:#e6e9ee;--dim:#98a2ae;--line:#303945;--acc:#7fb0ff;--bad:#ff8a80;--warn:#e6b450}}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,sans-serif;padding:12px;max-width:1100px;margin-inline:auto}
+button,input{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:5px 9px}
+button{cursor:pointer}button[aria-pressed=true]{border-color:var(--acc);color:var(--acc)}
+h1{font-size:18px;margin:0 0 8px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px}
+.ed{background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+#ruler,#text{font:13px/18px ui-monospace,Consolas,Menlo,monospace;letter-spacing:0;white-space:pre;tab-size:1}
+#ruler{margin:0;padding:4px 8px;color:var(--dim);border-bottom:1px solid var(--line);overflow:hidden}
+#text{display:block;box-sizing:border-box;width:100%;height:46vh;border:0;outline:0;resize:vertical;padding:6px 8px;background:transparent;color:var(--ink);overflow:auto}
+.wrap{position:relative;overflow:hidden}
+#bg{position:absolute;left:0;top:0;margin:0;padding:6px 8px;font:13px/18px ui-monospace,Consolas,Menlo,monospace;white-space:pre;color:transparent;pointer-events:none}
+#text{position:relative}
+.nocol #bg{display:none}.nocol [class^=c]{background:none}
+.c0{background:#e5484d40}.c1{background:#f7931e45}.c2{background:#e6c20050}.c3{background:#46a75840}
+.c4{background:#12a59442}.c5{background:#3b82f63d}.c6{background:#8e5cd942}.c7{background:#d6409f3d}
+#pos{color:var(--dim);margin-left:auto;font-variant-numeric:tabular-nums}
+</style>
+<h1>ENSDF editor</h1>
+<div class="bar">
+<input type="file" id="file" aria-label="Open ENSDF file">
+<button id="save">Save file</button><button id="copy">Copy all</button>
+<button id="ovr" aria-pressed="true" title="Typing replaces characters so columns do not shift (Insert key)">Overwrite</button>
+<button id="hue" aria-pressed="true">Colours</button><button data-new="L">+ Level</button><button data-new="G">+ Gamma</button><button data-new="c">+ Comment</button>
+<button id="sample">Load example</button><span id="msg" role="status"></span><span id="pos"></span>
+</div>
+<div class="ed"><pre id="ruler"></pre><div class="wrap"><pre id="bg" aria-hidden="true"></pre><textarea id="text" spellcheck="false" wrap="off" aria-label="ENSDF records" placeholder="Open a file, paste records here, or load the example."></textarea></div></div>
+
+<style>
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px;margin-top:10px}
+#fields{display:flex;flex-wrap:wrap;gap:6px}
+#fields label{display:flex;flex-direction:column;font-size:11px;color:var(--dim)}
+#fields input{font:13px ui-monospace,Consolas,monospace;color:var(--ink);padding:3px 5px}
+</style>
+<div class="card"><b id="rec">Current record</b><div id="fields"></div></div>
+
+<style>
+.tabs{display:flex;gap:6px;margin-top:12px}
+#out{overflow:auto;max-height:70vh}
+#out table{border-collapse:collapse;width:100%}#out td,#out th{border-bottom:1px solid var(--line);padding:3px 8px;text-align:left;white-space:nowrap}
+.issue{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0}
+.e{color:var(--bad)}.w{color:var(--warn)}
+#out svg{display:block;font:11px system-ui,sans-serif;fill:var(--ink)}
+</style>
+<div class="tabs"><button data-tab="check" aria-pressed="true">Checks</button><button data-tab="levels" aria-pressed="false">Levels &amp; gammas</button><button data-tab="scheme" aria-pressed="false">Level scheme</button><button data-tab="fit" aria-pressed="false">Fit energies</button></div>
+<div class="card" id="out"></div>
+
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const T=$('text');
+// [name, first column, last column]  (ENSDF manual, 1-based, inclusive)
+const F={
+ ID:[['NUCID',1,5],['DSID',10,39],['DSREF',40,65],['PUB',66,74],['DATE',75,80]],
+ L:[['E',10,19],['DE',20,21],['J',22,39],['T',40,49],['DT',50,55],['L',56,64],['S',65,74],['DS',75,76],['C',77,77],['MS',78,79],['Q',80,80]],
+ G:[['E',10,19],['DE',20,21],['RI',22,29],['DRI',30,31],['M',32,41],['MR',42,49],['DMR',50,55],['CC',56,62],['DCC',63,64],['TI',65,74],['DTI',75,76],['C',77,77],['COIN',78,78],['Q',80,80]],
+ B:[['E',10,19],['DE',20,21],['IB',22,29],['DIB',30,31],['LOGFT',42,49],['DFT',50,55],['C',77,77],['UN',78,79],['Q',80,80]],
+ E:[['E',10,19],['DE',20,21],['IB',22,29],['DIB',30,31],['IE',32,39],['DIE',40,41],['LOGFT',42,49],['DFT',50,55],['TI',65,74],['DTI',75,76],['C',77,77],['UN',78,79],['Q',80,80]],
+ A:[['E',10,19],['DE',20,21],['IA',22,29],['DIA',30,31],['HF',32,39],['DHF',40,41],['C',77,77],['Q',80,80]],
+ Q:[['Q-',10,19],['DQ',20,21],['SN',22,29],['DSN',30,31],['SP',32,39],['DSP',40,41],['QA',42,49],['DQA',50,55],['QREF',56,80]],
+ P:[['E',10,19],['DE',20,21],['J',22,39],['T',40,49],['DT',50,55],['QP',65,74],['DQP',75,76],['ION',77,80]],
+ N:[['NR',10,19],['DNR',20,21],['NT',22,29],['DNT',30,31],['BR',32,39],['DBR',40,41],['NB',42,49],['DNB',50,55],['NP',56,62],['DNP',63,64]],
+ R:[['KEYNUM',10,17],['REFERENCE',18,80]],
+ H:[['TEXT',10,80]], C:[['TEXT',10,80]]
+};
+const NAMES={ID:'Identification',L:'Level',G:'Gamma',B:'Beta',E:'EC',A:'Alpha',Q:'Q-value',P:'Parent',N:'Normalization',R:'Reference',H:'History',C:'Comment',X:'Cross-reference',D:'Delayed particle',PN:'Production normalization',END:'End (blank)',OTHER:'Unrecognised'};
+const col=(s,a,b)=>s.slice(a-1,b).trim();
+const lines=()=>T.value.split('\n');
+function energy(es){
+  let m=es.match(/^(\d+\.?\d*|\.\d+)(?:\+([A-Z]{1,2}))?$/);
+  if(m)return{E:Number(m[1]),base:m[2]||'',dec:(m[1].split('.')[1]||'').length,num:true};
+  m=es.match(/^([A-Z]{1,2})(?:\+(\d+\.?\d*))?$/);
+  if(m&&m[1]!=='SN'&&m[1]!=='SP')return{E:Number(m[2]||0),base:m[1],dec:((m[2]||'').split('.')[1]||'').length,num:true};
+  return{E:NaN,base:'',dec:0,num:false};
+}
+
+function kind(s,start){
+  if(!s.trim())return 'END';
+  const c6=s[5]||' ',c7=s[6]||' ',c8=s[7]||' ',c9=s[8]||' ';
+  if('cCdDtT'.includes(c7))return 'C';
+  if(start&&c6===' '&&c7===' '&&c8===' '&&c9===' ')return 'ID';
+  if(c7==='P'&&c8==='N')return 'PN';
+  if('LGBEAQPNRHX'.includes(c8)&&c7===' ')return c8;
+  if(c8==='D'||(c8===' '&&c9!==' '))return 'D';
+  return 'OTHER';
+}
+const isCont=s=>s[5]!==undefined&&s[5]!==' '&&s[5]!=='1';
+
+function parse(){
+  const sets=[],issues=[],kinds=[];
+  let set=null,level=null,start=true;
+  const add=(i,sev,m)=>issues.push({i,sev,m});
+  const all=lines();
+  all.forEach((raw,i)=>{
+    const s=raw.replace(/\r$/,''),k=kind(s,start);
+    kinds.push(k);
+    if(k==='END'){start=true;set=null;level=null;return}
+    if(s.length>80)add(i,'e',`Line is ${s.length} characters; the limit is 80.`);
+    if(s.includes('\t'))add(i,'e','Tab character shifts the columns; use spaces.');
+    if(/[^\x20-\x7e\t]/.test(s))add(i,'e','Non-ASCII character.');
+    if(start){set={nuc:col(s,1,5),title:col(s,10,39),levels:[],free:[],line:i};sets.push(set);
+      if(k!=='ID')add(i,'w','Data set does not begin with an identification record.');
+      else if(!set.title)add(i,'e','Identification record has no DSID (columns 10-39).');
+      start=false}
+    else if(k!=='R'&&col(s,1,5)!==set.nuc)add(i,'e',`NUCID "${col(s,1,5)}" differs from the data set's "${set.nuc}".`);
+    if(k==='OTHER')add(i,'w','Record type not recognised. Check columns 6-9.');
+    if(isCont(s)&&k==='G'&&level){const m=s.slice(9).match(/FL=\s*([^$ ]+)/),g=level.gammas[level.gammas.length-1];if(m&&g)g.fl=m[1]}
+    if(isCont(s)||!['L','G','B','E','A'].includes(k))return;
+    const es=col(s,10,19),de=col(s,20,21);
+    const {E,base,dec,num:numeric}=energy(es);
+    if(!es)add(i,k==='L'||k==='G'?'e':'w','Energy (columns 10-19) is empty.');
+    else if(!numeric&&!/[A-Z]/.test(es))add(i,'e',`Energy "${es}" is not a number.`);
+    if(de&&!/^(\d{1,2}|LT|GT|LE|GE|AP|CA|SY)$/.test(de))add(i,'w',`Uncertainty "${de}" is unusual.`);
+    // position check: a number that starts in column 9 or runs past column 19
+    if((s[8]||' ')!==' ')add(i,'w','Column 9 should be blank; the energy may be shifted left.');
+    if(k==='L'){
+      const prev=set.levels[set.levels.length-1];
+      if(numeric&&prev&&prev.num&&prev.base===base&&E<prev.E)add(i,'w','Level energy is lower than the previous level.');
+      level={E,es,base,num:numeric,J:col(s,22,39),T:col(s,40,49),line:i,gammas:[]};set.levels.push(level);
+    }else if(k==='G'){
+      const g={E,es,num:numeric,unc:/^\d+$/.test(de)&&+de?de*Math.pow(10,-dec):null,q:s[79]||' ',RI:col(s,22,29),M:col(s,32,41),line:i,from:level,to:null};
+      (level?level.gammas:set.free).push(g);
+    }
+  });
+  // place gammas: final level is the one nearest to Ei - Eg
+  for(const st of sets)for(const L of st.levels)for(const g of L.gammas){
+    if(!L.num||!g.num)continue;
+    let best=null,d=Infinity;
+    const want=g.fl?energy(g.fl):null;
+    for(const f of st.levels){if(!f.num||f===L||(f.base===L.base&&f.E>=L.E))continue;
+      if(want&&want.num){if(f.base!==want.base)continue}else if(f.base!==L.base)continue;
+      const x=want&&want.num?Math.abs(f.E-want.E):Math.abs(L.E-g.E-f.E);if(x<d){d=x;best=f}}
+    const tol=want&&want.num?1:Math.max(3,5*(g.unc||0));
+    if(best&&d<=tol)g.to=best;
+    else add(g.line,'w',`No final level found for the ${g.es} keV gamma from the ${L.es} keV level.`);
+  }
+  if(sets.length&&T.value.trim()&&!/\n {0,80}\n?$/.test(T.value))add(all.length-1,'w','No blank END record after the last data set.');
+  issues.sort((a,b)=>a.i-b.i);
+  return {sets,issues,kinds};
+}
+
+let P={sets:[],issues:[],kinds:[]},tab='check';
+function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e}
+function goto(i){
+  const a=lines(),p=a.slice(0,i).reduce((n,l)=>n+l.length+1,0);
+  T.focus();T.setSelectionRange(p,p);T.scrollTop=Math.max(0,i*18-90);T.scrollLeft=0;current();
+}
+// colour blocks: NUCID, record type, then each field of the record
+function blocks(k,s){
+  if(k==='END')return [];
+  const f=isCont(s)&&k!=='C'&&k!=='H'?[['TEXT',10,80]]:F[k]||[];
+  return [['NUCID',1,5],['TYPE',6,9],...f.filter(x=>x[0]!=='NUCID')];
+}
+const hueOf=n=>'c'+n%8;
+function shade(text,bl){
+  const esc=t=>t.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  let out='',at=0;
+  bl.forEach(([,a,b],n)=>{out+=esc(text.slice(at,a-1))+`<span class="${hueOf(n)}">${esc(text.slice(a-1,b))}</span>`;at=b});
+  return out+esc(text.slice(at));
+}
+function paint(){$('bg').innerHTML=lines().map((s,i)=>{const k=P.kinds[i]||'END';return shade(k==='END'?s:s.padEnd(80),blocks(k,s))}).join('\n');sync()}
+function sync(){$('bg').style.transform=`translate(${-T.scrollLeft}px,${-T.scrollTop}px)`;$('ruler').scrollLeft=T.scrollLeft}
+let rulerText='';
+function fitSet(st){
+  const L=st.levels.filter(l=>l.num),n=L.length,id=new Map(L.map((l,i)=>[l,i]));
+  const A=parseInt(st.nuc,10)||0;
+  const G=L.flatMap(l=>l.gammas.filter(g=>g.to&&g.num&&g.q!=='S')).map(g=>{
+    const rc=A?g.E*g.E/(2*A*931494.1):0;
+    return{g,i:id.get(g.from),f:id.get(g.to),y:g.E+rc,rc,s:g.unc||1,assumed:!g.unc}});
+  // hold the lowest level of every connected group fixed
+  const root=L.map((_,i)=>i),find=i=>root[i]===i?i:(root[i]=find(root[i]));
+  G.forEach(x=>root[find(x.i)]=find(x.f));
+  const low=new Map();L.forEach((l,i)=>{const r=find(i);if(!low.has(r)||l.E<L[low.get(r)].E)low.set(r,i)});
+  const fixed=new Set(low.values()),free=L.map((_,i)=>i).filter(i=>!fixed.has(i)),m=free.length;
+  const at=new Map(free.map((i,k)=>[i,k]));
+  // normal equations for corrections to the input energies, solved by Gauss-Jordan inversion
+  const M=free.map((_,r)=>{const row=new Float64Array(2*m+1);row[m+r]=1;return row});
+  for(const x of G){
+    const w=1/(x.s*x.s),res=x.y-(L[x.i].E-L[x.f].E),t=[[at.get(x.i),1],[at.get(x.f),-1]].filter(p=>p[0]!==undefined);
+    for(const [r,a] of t){M[r][2*m]+=w*a*res;for(const [c,b] of t)M[r][c]+=w*a*b}
+  }
+  for(let c=0;c<m;c++){
+    let p=c;for(let r=c+1;r<m;r++)if(Math.abs(M[r][c])>Math.abs(M[p][c]))p=r;
+    [M[c],M[p]]=[M[p],M[c]];
+    const d=M[c][c];for(let k=0;k<=2*m;k++)M[c][k]/=d;
+    for(let r=0;r<m;r++){const f=M[r][c];if(r!==c&&f)for(let k=0;k<=2*m;k++)M[r][k]-=f*M[c][k]}
+  }
+  const E=L.map(l=>l.E),dE=L.map(()=>0);
+  free.forEach((i,k)=>{E[i]+=M[k][2*m];dE[i]=Math.sqrt(M[k][m+k])});
+  let chi=0;
+  for(const x of G){x.calc=E[x.i]-E[x.f]-x.rc;x.pull=(x.g.E-x.calc)/x.s;chi+=x.pull*x.pull}
+  const dof=G.length-m;
+  const crit=dof>0?Math.pow(1-2/(9*dof)+2.326*Math.sqrt(2/(9*dof)),3):0; // 99 % point, Wilson-Hilferty
+  return{L,G,E,dE,fixed,dof,red:dof>0?chi/dof:0,crit,count:L.map((_,i)=>G.filter(x=>x.i===i||x.f===i).length)};
+}
+// ENSDF style: uncertainty in units of the last digit, two digits up to 25
+function ensdf(v,u){
+  let d=u>0?Math.max(0,-Math.floor(Math.log10(u))):1;
+  if(u>0&&Math.round(u*10**(d+1))<=25)d++;
+  d=Math.min(d,4);
+  const du=Math.max(1,Math.round(u*10**d));
+  return[v.toFixed(d),du>99?'':String(du)];
+}
+const withBase=(l,v)=>!l.base?v:Number(v)===0?l.base:`${v}+${l.base}`;
+let undo=null;
+function applyFit(){
+  const a=lines();let done=0,skipped=0;
+  for(const st of P.sets){const R=fitSet(st);R.L.forEach((l,i)=>{
+    if(R.fixed.has(i))return;
+    const [v,du]=ensdf(R.E[i],R.dE[i]),es=withBase(l,v);
+    if(es.length>10){skipped++;return}
+    const old=a[l.line].padEnd(21);
+    a[l.line]=(old.slice(0,9)+es.padEnd(10)+du.padEnd(2)+old.slice(21)).replace(/\s+$/,'');done++;
+  })}
+  undo=T.value;load(a.join('\n'));
+  $('msg').textContent=`Updated ${done} level records`+(skipped?`; ${skipped} too long to write.`:'.');
+}
+function fitView(o){
+  const bar=el('div',undefined,'bar'),ap=el('button','Write fitted energies to L records');ap.onclick=applyFit;bar.append(ap);
+  if(undo!==null){const u=el('button','Undo');u.onclick=()=>{const v=undo;undo=null;load(v);$('msg').textContent='Restored.'};bar.append(u)}
+  o.append(bar,el('div','Least-squares fit with weights 1/σ², recoil correction applied, 1 keV assumed where DE is missing or not a number. The lowest level of each connected group is held fixed. This is not the official GTOL code.'));
+  const table=(head,rows)=>{const t=el('table'),h=el('tr');head.forEach(x=>h.append(el('th',x)));t.append(h);
+    for(const [cells,line,cls] of rows){const r=el('tr',undefined,cls);cells.forEach(x=>r.append(el('td',x)));r.onclick=()=>goto(line);r.style.cursor='pointer';t.append(r)}o.append(t)};
+  for(const st of P.sets){
+    const R=fitSet(st);if(!R.L.length)continue;
+    o.append(el('h3',`${st.nuc}  ${st.title}`));
+    o.append(el('div',R.dof>0?`${R.G.length} gammas, ${R.dof} degrees of freedom. Total χ² = ${(R.red*R.dof).toFixed(2)}, reduced χ² = ${R.red.toFixed(2)} (99 % limit ${R.crit.toFixed(2)})${R.red>R.crit?': inconsistent, check the flagged gammas.':'.'}`:`${R.G.length} gammas, no redundancy, so χ² cannot test the fit.`,R.red>R.crit&&R.dof>0?'e':''));
+    table(['Input E','Fitted E','ΔE','Gammas'],R.L.map((l,i)=>{const held=R.fixed.has(i),[v]=ensdf(R.E[i],R.dE[i]);
+      return[[l.es,held?l.es:withBase(l,v),held?'fixed':R.dE[i].toPrecision(2),String(R.count[i])],l.line]}));
+    table(['Eγ input','σ used','Eγ from fit','Deviation / σ','From → to'],R.G.map(x=>[[x.g.es,x.s.toPrecision(2)+(x.assumed?' (assumed)':''),x.calc.toFixed(3),x.pull.toFixed(2),`${x.g.from.es} → ${x.g.to.es}`],x.g.line,Math.abs(x.pull)>3?'e':'']));
+  }
+}
+function render(){
+  paint();
+  const o=$('out');o.textContent='';
+  if(!P.sets.length){o.append('Nothing to show yet.');return}
+  if(tab==='check'){
+    o.append(el('div',P.issues.length?`${P.issues.length} item(s). Click one to jump to the line.`:'No problems found by these checks. Run FMTCHK before submission.'));
+    for(const x of P.issues.slice(0,500)){const b=el('button',`Line ${x.i+1}: ${x.m}`,'issue '+x.sev);b.onclick=()=>goto(x.i);o.append(b)}
+  }else if(tab==='levels'){
+    for(const s of P.sets){
+      o.append(el('h3',`${s.nuc}  ${s.title}`));
+      const t=el('table'),h=el('tr');['E level','Jπ','T½','Eγ','RI','Mult.','To level'].forEach(x=>h.append(el('th',x)));t.append(h);
+      const row=(c,line)=>{const r=el('tr');c.forEach(x=>r.append(el('td',x)));r.onclick=()=>goto(line);r.style.cursor='pointer';t.append(r)};
+      for(const g of s.free)row(['(unplaced)','','',g.es,g.RI,g.M,''],g.line);
+      for(const L of s.levels){row([L.es,L.J,L.T,'','','',''],L.line);for(const g of L.gammas)row(['','','',g.es,g.RI,g.M,g.to?g.to.es:'?'],g.line)}
+      o.append(t);
+    }
+  }else if(tab==='fit')fitView(o);
+  else scheme(o);
+}
+function scheme(o){
+  const NS='http://www.w3.org/2000/svg';
+  const mk=(p,tag,a,text)=>{const e=document.createElementNS(NS,tag);for(const k in a)e.setAttribute(k,a[k]);if(text)e.textContent=text;p.append(e);return e};
+  for(const s of P.sets){
+    const L=s.levels.filter(l=>l.num&&!l.base);if(!L.length)continue;
+    o.append(el('h3',`${s.nuc}  ${s.title}`));
+    const gs=L.flatMap(l=>l.gammas.filter(g=>g.to));
+    const sorted=[...L].sort((a,b)=>a.E-b.E),max=sorted[sorted.length-1].E||1,min=sorted[0].E;
+    const H=Math.max(420,L.length*30),x0=90,x1=x0+Math.max(360,gs.length*34+40),W=x1+80;
+    const y=new Map();let last=H+30;
+    for(const l of sorted){let v=H-(l.E-min)/(max-min||1)*(H-50);v=Math.min(v,last-15);y.set(l,v);last=v}
+    const shift=Math.max(0,30-last);
+    const svg=mk(o,'svg',{width:W,height:H+shift+20,viewBox:`0 ${-shift} ${W} ${H+shift+20}`});
+    for(const l of L){const v=y.get(l);
+      mk(svg,'line',{x1:x0,x2:x1,y1:v,y2:v,stroke:'currentColor','stroke-width':l===sorted[0]?2.5:1.2});
+      mk(svg,'text',{x:x0-6,y:v+4,'text-anchor':'end'},l.J);
+      mk(svg,'text',{x:x1+6,y:v+4},l.es)}
+    gs.forEach((g,n)=>{const x=x0+30+n*34,a=y.get(g.from),b=y.get(g.to);
+      const c=mk(svg,'g',{style:'cursor:pointer'});c.onclick=()=>goto(g.line);
+      mk(c,'line',{x1:x,x2:x,y1:a,y2:b-6,stroke:'var(--acc)','stroke-width':1.4});
+      mk(c,'path',{d:`M${x-3.5} ${b-7}L${x} ${b}L${x+3.5} ${b-7}z`,fill:'var(--acc)'});
+      mk(c,'text',{transform:`translate(${x-3} ${a+4}) rotate(-90)`,'text-anchor':'end'},g.es)});
+  }
+}
+
+let curLine=-1,curKind='';
+function caret(){const b=T.value.slice(0,T.selectionStart).split('\n');return{i:b.length-1,c:b[b.length-1].length+1}}
+function current(force){
+  const {i,c}=caret(),s=lines()[i]||'',k=P.kinds[i]||'END';
+  $('pos').textContent=`line ${i+1}, col ${c}`;
+  if(!force&&i===curLine&&k===curKind)return;
+  curLine=i;curKind=k;
+  const bl=blocks(k,s);
+  $('ruler').innerHTML=rulerText.split('\n').map(r=>shade(r,bl)).join('\n');
+  $('rec').textContent=`Line ${i+1}: ${NAMES[k]||k} record`+(isCont(s)?' (continuation)':'');
+  const box=$('fields');box.textContent='';
+  let f=F[k];if(!f)return;
+  if(isCont(s)&&k!=='C'&&k!=='H')f=[['TEXT',10,80]];
+  for(const [n,a,b] of f){
+    const lab=el('label'),inp=el('input');
+    lab.append(el('span',`${n}  ${a}${b>a?'-'+b:''}`,hueOf(bl.findIndex(x=>x[0]===n))));
+    const w=b-a+1;inp.maxLength=w;inp.size=Math.min(Math.max(w,4),40);
+    inp.value=s.slice(a-1,b).replace(/\s+$/,'');
+    inp.oninput=()=>{const all=lines(),old=(all[curLine]||'').padEnd(80);
+      all[curLine]=(old.slice(0,a-1)+inp.value.padEnd(w).slice(0,w)+old.slice(b)).replace(/\s+$/,'');
+      const top=T.scrollTop;T.value=all.join('\n');T.scrollTop=top;
+      const p=all.slice(0,curLine).reduce((m,l)=>m+l.length+1,0);T.setSelectionRange(p,p);
+      update()};
+    lab.append(inp);box.append(lab);
+  }
+}
+let timer;
+function update(){clearTimeout(timer);timer=setTimeout(()=>{P=parse();render();try{localStorage.setItem('ensdf-draft',T.value)}catch(e){}},200)}
+function load(v){T.value=v.replace(/\r\n?/g,'\n');P=parse();render();T.setSelectionRange(0,0);T.scrollTop=0;current(true);update()}
+
+// ruler
+{let tens='',ones='';for(let i=1;i<=80;i++){ones+=i%10;tens+=i%10===0?String(i/10):' '}rulerText=tens+'\n'+ones;$('ruler').textContent=rulerText}
+T.addEventListener('scroll',sync);
+$('hue').onclick=()=>{const off=document.body.classList.toggle('nocol');$('hue').setAttribute('aria-pressed',!off)};
+let over=true;
+const setOver=v=>{over=v;$('ovr').setAttribute('aria-pressed',v)};
+$('ovr').onclick=()=>setOver(!over);
+T.addEventListener('keydown',e=>{if(e.key==='Insert'){e.preventDefault();setOver(!over)}});
+T.addEventListener('beforeinput',e=>{
+  if(!over||e.inputType!=='insertText'||!e.data||T.selectionStart!==T.selectionEnd)return;
+  const p=T.selectionStart;let n=0;while(n<e.data.length&&T.value[p+n]&&T.value[p+n]!=='\n')n++;
+  if(n)T.setSelectionRange(p,p+n);
+});
+T.addEventListener('input',()=>{update();setTimeout(()=>{P.kinds=parse().kinds;paint();current(true)},0)});
+for(const ev of ['keyup','click','select'])T.addEventListener(ev,()=>current());
+
+document.querySelectorAll('[data-new]').forEach(b=>b.onclick=()=>{
+  const a=T.value?lines():[],i=a.length?caret().i:0;
+  const nuc=((a[i]||'').trim()?a[i]:a.find(l=>l.trim())||'').slice(0,5).padEnd(5);
+  const t=b.dataset.new,rec=nuc+(t==='c'?' c   ':'  '+t+' ');
+  const at=a.length?((a[i]||'').trim()?i+1:i):0;
+  a.splice(at,0,rec.padEnd(9));
+  T.value=a.join('\n');P=parse();render();
+  const p=a.slice(0,at).reduce((m,l)=>m+l.length+1,0)+9;
+  T.focus();T.setSelectionRange(p,p);current(true);update();
+});
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;document.querySelectorAll('[data-tab]').forEach(x=>x.setAttribute('aria-pressed',x===b));render()});
+
+let fname='data.ens';
+$('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;fname=f.name;load(await f.text());$('msg').textContent=''};
+document.addEventListener('dragover',e=>e.preventDefault());
+document.addEventListener('drop',async e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(f){fname=f.name;load(await f.text())}});
+const downloads=window.claude?.use?window.claude.use('downloads'):Promise.resolve(null);
+$('save').onclick=async()=>{
+  const data=T.value;
+  try{
+    const d=await downloads;
+    if(d){await d.save({filename:fname,data});$('msg').textContent='Saved.';return}
+    if(window.claude){$('msg').textContent='Saving is unavailable here; use Copy all.';return}
+    const a=el('a');a.href=URL.createObjectURL(new Blob([data],{type:'text/plain'}));a.download=fname;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  }catch(err){
+    // some hosts restrict file extensions
+    try{await (await downloads).save({filename:fname+'.txt',data});$('msg').textContent='Saved with .txt added.'}
+    catch(e){$('msg').textContent='Not saved. Use Copy all.'}
+  }
+};
+$('copy').onclick=()=>navigator.clipboard.writeText(T.value).then(()=>$('msg').textContent='Copied.',()=>{T.select();$('msg').textContent='Press Ctrl+C.'});
+
+function rec(type,fields){ // build an example record from named fields
+  let s=(' 99XX'+(type==='ID'?'    ':'  '+type+' ')).padEnd(80);
+  for(const [n,a,b] of F[type]){if(n in fields)s=s.slice(0,a-1)+String(fields[n]).padEnd(b-a+1).slice(0,b-a+1)+s.slice(b)}
+  return s.replace(/\s+$/,'');
+}
+$('sample').onclick=()=>{fname='example.ens';load([
+  rec('ID',{DSID:'MADE-UP EXAMPLE, NOT REAL DATA'}),
+  rec('L',{E:'0.0',J:'0+'}),
+  rec('L',{E:'100.0',DE:'1',J:'2+'}),
+  rec('G',{E:'100.0',DE:'1',RI:'100',M:'E2'}),
+  rec('L',{E:'320.0',DE:'2',J:'4+'}),
+  rec('G',{E:'220.0',DE:'1',RI:'100',M:'E2'}),
+  rec('L',{E:'500.0',DE:'5',J:'3-'}),
+  rec('G',{E:'400.4',DE:'3',RI:'100',M:'E1'}),
+  rec('G',{E:'179.6',DE:'3',RI:'40',M:'E1'}),
+  rec('L',{E:'650.0',DE:'3',J:'6+'}),
+  rec('G',{E:'330.0',DE:'2',RI:'100',M:'E2'}),
+  ''].join('\n')+'\n');$('msg').textContent='Example loaded (made-up values).'};
+
+try{const d=localStorage.getItem('ensdf-draft');if(d){load(d);$('msg').textContent='Restored your last draft.'}else render()}catch(e){render()}
+</script>
+</body>
+</html>
